@@ -21,9 +21,10 @@ SKILL_NAME="$1"
 OUTPUT_DIR="$2"
 SKILL_DIR="$OUTPUT_DIR/$SKILL_NAME"
 
-# Validate skill name (lowercase, hyphens, digits only)
-if ! echo "$SKILL_NAME" | grep -qE '^[a-z][a-z0-9-]*$'; then
+# Validate skill name (lowercase letters, digits, hyphens; no leading/trailing/consecutive hyphens)
+if ! echo "$SKILL_NAME" | grep -qE '^[a-z0-9]+(-[a-z0-9]+)*$'; then
   echo -e "${RED}Error: Skill name must be lowercase letters, digits, and hyphens only.${NC}"
+  echo "Must not start/end with a hyphen or contain consecutive hyphens (--)."
   echo "Example: my-skill-name"
   exit 1
 fi

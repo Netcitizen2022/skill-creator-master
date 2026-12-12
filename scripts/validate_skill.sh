@@ -75,10 +75,10 @@ fi
 # Check name field
 if grep -q "^name:" "$SKILL_FILE"; then
   NAME_VALUE=$(grep "^name:" "$SKILL_FILE" | head -1 | sed 's/^name: *//')
-  if echo "$NAME_VALUE" | grep -qE '^[a-z][a-z0-9-]*$'; then
+  if echo "$NAME_VALUE" | grep -qE '^[a-z0-9]+(-[a-z0-9]+)*$'; then
     pass "name field: $NAME_VALUE"
   else
-    fail "name must be lowercase letters, digits, hyphens: $NAME_VALUE"
+    fail "name must be lowercase letters/digits/hyphens; no leading, trailing, or consecutive hyphens: $NAME_VALUE"
   fi
 else
   fail "Missing 'name:' field in frontmatter"
@@ -88,10 +88,12 @@ fi
 if grep -q "^description:" "$SKILL_FILE"; then
   DESC_VALUE=$(grep "^description:" "$SKILL_FILE" | head -1 | sed 's/^description: *//')
   DESC_LEN=${#DESC_VALUE}
-  if [ $DESC_LEN -gt 50 ]; then
+  if [ $DESC_LEN -le 50 ]; then
+    fail "description too short ($DESC_LEN chars) - needs to be comprehensive"
+  elif [ $DESC_LEN -le 1024 ]; then
     pass "description field ($DESC_LEN chars)"
   else
-    fail "description too short ($DESC_LEN chars) - needs to be comprehensive"
+    fail "description too long ($DESC_LEN chars) - max 1024 per Agent Skills spec"
   fi
 
   # Check for NOT clause
@@ -104,11 +106,13 @@ else
   fail "Missing 'description:' field in frontmatter"
 fi
 
-# Check for forbidden frontmatter fields
-FORBIDDEN_FIELDS=("version:" "author:" "license:" "compatibility:" "language_pairs:" "allowed-tools:")
-for field in "${FORBIDDEN_FIELDS[@]}"; do
+# Check for non-standard top-level fields.
+# Valid top-level per Agent Skills spec (agentskills.io): name, description (required);
+# license, compatibility, metadata, allowed-tools (optional). version/author belong under metadata:.
+NON_STANDARD_FIELDS=("version:" "author:" "language_pairs:")
+for field in "${NON_STANDARD_FIELDS[@]}"; do
   if awk "NR>1 && NR<$CLOSING_LINE" "$SKILL_FILE" 2>/dev/null | grep -q "^$field"; then
-    warn "Unnecessary frontmatter field: $field (only name and description are read by AI agents)"
+    warn "Non-standard top-level field: $field (put under metadata: per Agent Skills spec)"
   fi
 done
 
@@ -118,9 +122,9 @@ done
 echo "3. Size Check"
 LINE_COUNT=$(wc -l < "$SKILL_FILE" | tr -d ' ')
 if [ "$LINE_COUNT" -le 500 ]; then
-  pass "SKILL.md is $LINE_COUNT lines (max 500)"
+  pass "SKILL.md is $LINE_COUNT lines (recommended ≤500)"
 else
-  fail "SKILL.md is $LINE_COUNT lines (exceeds 500 line limit)"
+  warn "SKILL.md is $LINE_COUNT lines (over the 500-line guideline — 500 is a recommendation, not a hard limit; line count ≠ token count. High-frequency inline lookup tables are fine to keep; otherwise sink detail to references/)"
 fi
 
 # ─────────────────────────────────────
@@ -139,16 +143,24 @@ fi
 # CHECK 5: Forbidden Files
 # ─────────────────────────────────────
 echo "5. Forbidden Files"
-FORBIDDEN_FILES=("README.md" "INSTALLATION.md" "CHANGELOG.md" "QUICK_REFERENCE.md" "TESTING.md" "LICENSE.md" "COMPREHENSIVE_TEST_SUITE.md")
-FOUND_FORBIDDEN=0
-for file in "${FORBIDDEN_FILES[@]}"; do
+# Auxiliary files. Official Agent Skills spec has NO "forbidden files" rule.
+# LICENSE is required by skills.sh; README/CHANGELOG are legitimate repo-level files
+# when the skill directory doubles as a git repo. Warn only, never fail.
+AUX_FILES=("README.md" "INSTALLATION.md" "CHANGELOG.md" "QUICK_REFERENCE.md" "TESTING.md" "LICENSE.md" "COMPREHENSIVE_TEST_SUITE.md")
+FOUND_AUX=0
+for file in "${AUX_FILES[@]}"; do
   if [ -f "$SKILL_DIR/$file" ]; then
-    fail "Forbidden file found: $file (skills should only contain SKILL.md + resources)"
-    ((FOUND_FORBIDDEN++))
+    case "$file" in
+      README.md|CHANGELOG.md|LICENSE.md)
+        warn "$file present — legitimate if this directory doubles as a git repo (LICENSE is required by skills.sh); a pure skill dir can keep these at repo root" ;;
+      *)
+        warn "$file present — usually unnecessary for an AI agent; consider removing" ;;
+    esac
+    ((FOUND_AUX++))
   fi
 done
-if [ $FOUND_FORBIDDEN -eq 0 ]; then
-  pass "No forbidden auxiliary files"
+if [ $FOUND_AUX -eq 0 ]; then
+  pass "No auxiliary files"
 fi
 
 # ─────────────────────────────────────
@@ -194,10 +206,29 @@ fi
 # CHECK 8: Skill Name Matches Folder
 # ─────────────────────────────────────
 echo "8. Naming Consistency"
-if [ -n "$NAME_VALUE" ] && [ "$NAME_VALUE" = "$SKILL_NAME" ]; then
-  pass "Skill name matches folder name: $SKILL_NAME"
-else
-  warn "Skill name ($NAME_VALUE) doesn't match folder name ($SKILL_NAME)"
+if [ -n "$NAME_VALUE" ]; then
+  if [ "$NAME_VALUE" = "$SKILL_NAME" ]; then
+    pass "Skill name matches folder name: $SKILL_NAME"
+  else
+    # Resolve a symlink mount: when validated against the physical directory but
+    # mounted via ~/.dsh/skills/<name> or ~/.claude/skills/<name>, the loaded name
+    # is the symlink name, not the physical dir name.
+    RESOLVED_LINK=""
+    for base in "$HOME/.dsh/skills" "$HOME/.claude/skills"; do
+      if [ -e "$base/$NAME_VALUE" ]; then
+        LINK_TARGET=$(cd "$base/$NAME_VALUE" 2>/dev/null && pwd -P)
+        SKILL_PHYS=$(cd "$SKILL_DIR" 2>/dev/null && pwd -P)
+        if [ -n "$LINK_TARGET" ] && [ "$LINK_TARGET" = "$SKILL_PHYS" ]; then
+          RESOLVED_LINK="$base/$NAME_VALUE"
+        fi
+      fi
+    done
+    if [ -n "$RESOLVED_LINK" ]; then
+      pass "Skill name ($NAME_VALUE) matches symlink mount $RESOLVED_LINK (physical dir: $SKILL_NAME)"
+    else
+      warn "Skill name ($NAME_VALUE) doesn't match folder name ($SKILL_NAME). If mounted via symlink under a different name, this is expected."
+    fi
+  fi
 fi
 
 # ─────────────────────────────────────
